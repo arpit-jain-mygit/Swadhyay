@@ -11,11 +11,14 @@ keyword search only.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import urllib.error
 import urllib.request
 from typing import Callable, Protocol
+
+log = logging.getLogger("swadhyay.embeddings")
 
 MODEL = "gemini-embedding-001"
 DIMENSIONS = 768  # the model can return 3072; 768 keeps the stored store small and is still accurate
@@ -86,7 +89,12 @@ class GeminiEmbedder:
         try:
             with self._opener(request, timeout=self._timeout) as response:
                 data = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            # Google's error text explains the cause (for example an invalid key). It never contains our key.
+            log.error("Gemini returned HTTP %s: %s", exc.code, exc.read()[:500])
+            raise EmbeddingError("Embedding service is unavailable") from exc
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            log.error("Gemini request failed: %s", exc)
             raise EmbeddingError("Embedding service is unavailable") from exc
 
         embeddings = data.get("embeddings")
