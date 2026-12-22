@@ -128,7 +128,7 @@ def test_gemini_request_uses_header_key_and_task_type():
     assert abs(dot(vectors[0], vectors[0]) - 1.0) < 1e-3  # normalized to unit length
 
 
-def test_gemini_splits_large_input_into_batches_of_100():
+def test_gemini_splits_large_input_into_batches():
     calls = []
 
     def opener(request, timeout):
@@ -137,8 +137,8 @@ def test_gemini_splits_large_input_into_batches_of_100():
         values = [{"values": [1.0] + [0.0] * (DIMENSIONS - 1)} for _ in body["requests"]]
         return FakeHttpResponse(json.dumps({"embeddings": values}).encode())
 
-    GeminiEmbedder("k", opener=opener).embed(["t"] * 250, task="RETRIEVAL_DOCUMENT")
-    assert calls == [100, 100, 50]
+    GeminiEmbedder("k", opener=opener).embed(["t"] * 45, task="RETRIEVAL_DOCUMENT")
+    assert calls == [20, 20, 5]
 
 
 def test_rate_limit_is_retried_after_waiting():
@@ -156,4 +156,4 @@ def test_rate_limit_is_retried_after_waiting():
 
     vectors = GeminiEmbedder("k", opener=opener, sleep=waits.append).embed(["t"], task="RETRIEVAL_QUERY")
     assert len(vectors) == 1
-    assert waits == [20]
+    assert waits == [60]

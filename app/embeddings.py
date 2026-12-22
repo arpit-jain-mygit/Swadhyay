@@ -22,10 +22,10 @@ from typing import Callable, Protocol
 log = logging.getLogger("swadhyay.embeddings")
 
 MODEL = "gemini-embedding-001"
-RETRIES_ON_RATE_LIMIT = 4  # free tier allows 30k embedding tokens a minute; wait and retry
-RATE_LIMIT_WAIT_SECONDS = 20
+RETRIES_ON_RATE_LIMIT = 4  # free tier allows about 30k embedding tokens a minute; wait and retry
+RATE_LIMIT_WAIT_SECONDS = 60  # one minute clears the per-minute window
 DIMENSIONS = 768  # the model can return 3072; 768 keeps the stored store small and is still accurate
-BATCH_SIZE = 100  # batchEmbedContents accepts up to 100 texts per call
+BATCH_SIZE = 20  # small batches stay under the per-minute token limit of the free tier
 API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents"
 
 DOCUMENT = "RETRIEVAL_DOCUMENT"  # used when storing a passage
