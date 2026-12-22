@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-DEFAULT_MAX_CHARS = 800
+DEFAULT_MAX_CHARS = 400
 
 
 def chunk_text(text: str, max_chars: int = DEFAULT_MAX_CHARS) -> list[str]:
@@ -39,7 +39,27 @@ def chunk_text(text: str, max_chars: int = DEFAULT_MAX_CHARS) -> list[str]:
 
 
 def _hard_split(paragraph: str, max_chars: int) -> list[str]:
-    # Cut a long paragraph into slices of at most max_chars characters.
+    # A long paragraph (for example a scanned page, which has no blank lines) is split
+    # at line breaks first, so a chunk keeps whole lines. Only a single line that is
+    # still too long is cut by characters.
     if len(paragraph) <= max_chars:
         return [paragraph]
-    return [paragraph[i : i + max_chars] for i in range(0, len(paragraph), max_chars)]
+    pieces: list[str] = []
+    current = ""
+    for line in paragraph.split("\n"):
+        for part in _cut(line, max_chars):
+            candidate = f"{current}\n{part}" if current else part
+            if len(candidate) <= max_chars:
+                current = candidate
+            else:
+                pieces.append(current)
+                current = part
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def _cut(line: str, max_chars: int) -> list[str]:
+    if len(line) <= max_chars:
+        return [line]
+    return [line[i : i + max_chars] for i in range(0, len(line), max_chars)]

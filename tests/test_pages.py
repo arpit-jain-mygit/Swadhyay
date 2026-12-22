@@ -127,3 +127,30 @@ def test_two_page_spreads_report_printed_pages_and_keep_pdf_page_for_link():
     source = next(s for s in reply["sources"] if s["page"] == 3)
     assert source["printed_pages"] == [2, 3]
     assert source["pdf_url"].endswith("#page=3")
+
+
+def test_hits_from_the_same_page_become_one_source():
+    from app.retriever import Passage
+    from app.main import _one_passage_per_page
+
+    hits = [
+        Passage("d:1", "doc", "b.pdf", "first line", 0.9, 2),
+        Passage("d:2", "doc", "b.pdf", "second line", 0.5, 2),
+        Passage("d:3", "doc", "b.pdf", "other page", 0.4, 3),
+    ]
+    merged = _one_passage_per_page(hits)
+    assert [m.page for m in merged] == [2, 3]
+    assert merged[0].text == "first line\nsecond line"
+    assert merged[0].score == 0.9
+
+
+def test_chunker_keeps_whole_lines_when_a_page_has_no_blank_lines():
+    from app.chunker import chunk_text
+
+    page = "\n".join(f"पंक्ति संख्या {i} यहाँ है" for i in range(60))
+    chunks = chunk_text(page, max_chars=200)
+    assert len(chunks) > 1
+    assert all(len(c) <= 200 for c in chunks)
+    for chunk in chunks:
+        for line in chunk.split("\n"):
+            assert line.startswith("पंक्ति संख्या")

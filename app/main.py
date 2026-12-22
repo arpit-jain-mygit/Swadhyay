@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
@@ -70,6 +71,25 @@ class AskResponse(BaseModel):
     answer: str
     grounded: bool  # False when the answer is NO_ANSWER
     sources: list[Source]
+
+
+def _one_passage_per_page(hits: list) -> list:
+    # Passages from the same PDF page are merged into one, so a page is shown once as a source.
+    # The merged passage keeps the best score and the text of every chunk on that page, in order.
+    merged: dict[tuple, object] = {}
+    order: list[tuple] = []
+    for h in hits:
+        if h.page is None:
+            key = ("chunk", h.chunk_id)
+        else:
+            key = ("page", h.doc_id, h.page)
+        if key not in merged:
+            merged[key] = h
+            order.append(key)
+        else:
+            first = merged[key]
+            merged[key] = replace(first, text=f"{first.text}\n{h.text}", score=max(first.score, h.score))
+    return [merged[k] for k in order]
 
 
 def _ingest_pdf(
@@ -306,6 +326,7 @@ def create_app(
         if not hits:
             return AskResponse(answer=NO_ANSWER, grounded=False, sources=[])
 
+        hits = _one_passage_per_page(hits)
         answer = generator.answer(body.question, [h.text for h in hits])
         grounded = answer != NO_ANSWER
         if not grounded:
