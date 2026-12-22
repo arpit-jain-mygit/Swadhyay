@@ -17,6 +17,14 @@ from app.extract import ExtractionError, extract_text
 from app.generator import NO_ANSWER, ClaudeGenerator, Generator
 from app.retriever import search
 from app.store import DocumentStore, storage_from_env
+from app.uploads import (
+    MAX_PDF_BYTES,
+    S3UploadStorage,
+    UploadError,
+    UploadStorage,
+    key_for_upload_id,
+    new_upload_key,
+)
 
 ALLOWED_SUFFIXES = {".txt", ".md", ".pdf"}
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB per file
@@ -25,6 +33,15 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB per file
 class TextDocument(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1, max_length=MAX_UPLOAD_BYTES)
+
+
+class PresignRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class FromUploadRequest(BaseModel):
+    upload_id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=200)
 
 
 class AskRequest(BaseModel):
@@ -53,7 +70,11 @@ def _ingest(store: DocumentStore, name: str, text: str) -> dict:
     return store.add(name, text)
 
 
-def create_app(store: DocumentStore | None = None, generator: Generator | None = None) -> FastAPI:
+def create_app(
+    store: DocumentStore | None = None,
+    generator: Generator | None = None,
+    upload_storage: UploadStorage | None = None,
+) -> FastAPI:
     """Build the app. Tests pass in their own store and a fake generator."""
     # The Swagger UI page is off by default so the service is API-only.
     # Set SWADHYAY_DOCS=1 to turn it on while developing.
@@ -65,6 +86,9 @@ def create_app(store: DocumentStore | None = None, generator: Generator | None =
         redoc_url="/redoc" if show_docs else None,
     )
     app.state.store = store or DocumentStore(storage_from_env(os.environ))
+    # Large PDF uploads go to this S3 bucket. Not configured means the presign endpoints answer 503.
+    upload_bucket = os.getenv("RAG_UPLOAD_BUCKET")
+    app.state.uploads = upload_storage or (S3UploadStorage(upload_bucket) if upload_bucket else None)
     app.state.generator = generator  # created lazily on first question if None
 
     # Browsers on other origins (the Swadhyay-UI site) may call this API.
@@ -106,6 +130,39 @@ def create_app(store: DocumentStore | None = None, generator: Generator | None =
         except ExtractionError as exc:
             raise HTTPException(400, str(exc))
         return _ingest(store, name, text)
+
+    def get_uploads(request: Request) -> UploadStorage:
+        if request.app.state.uploads is None:
+            raise HTTPException(503, "Large uploads are not configured on this server")
+        return request.app.state.uploads
+
+    @app.post("/uploads/presign")
+    def presign_pdf(body: PresignRequest, uploads: UploadStorage = Depends(get_uploads)) -> dict:
+        # Step 1 of a large PDF upload: give the browser a signed S3 form to post the file to.
+        if not body.name.lower().endswith(".pdf"):
+            raise HTTPException(400, "Only .pdf files can be uploaded this way")
+        upload_id, key = new_upload_key()
+        form = uploads.presign_post(key)
+        return {"upload_id": upload_id, "url": form["url"], "fields": form["fields"], "max_bytes": MAX_PDF_BYTES}
+
+    @app.post("/documents/from-upload", status_code=201)
+    def ingest_upload(
+        body: FromUploadRequest,
+        store: DocumentStore = Depends(get_store),
+        uploads: UploadStorage = Depends(get_uploads),
+    ) -> dict:
+        # Step 2: read the PDF the browser put in S3, extract its text, and ingest it.
+        if not body.name.lower().endswith(".pdf"):
+            raise HTTPException(400, "Only .pdf files can be uploaded this way")
+        try:
+            key = key_for_upload_id(body.upload_id)
+            raw = uploads.read(key, MAX_PDF_BYTES)
+            text = extract_text(".pdf", raw)
+        except (UploadError, ExtractionError) as exc:
+            raise HTTPException(400, str(exc))
+        result = _ingest(store, body.name, text)
+        uploads.delete(key)  # the document is kept as text; the PDF copy is not needed
+        return result
 
     @app.post("/documents/text", status_code=201)
     def upload_text(body: TextDocument, store: DocumentStore = Depends(get_store)) -> dict:

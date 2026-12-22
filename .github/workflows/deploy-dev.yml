@@ -18,6 +18,7 @@ env:
   AWS_REGION: ap-south-1
   API_FUNCTION: swadhyay-dev-api
   STORE_BUCKET: swadhyay-dev-store-552808407801-ap-south-1
+  UPLOAD_BUCKET: swadhyay-dev-uploads-552808407801-ap-south-1
 
 jobs:
   api:
@@ -67,10 +68,10 @@ jobs:
           aws lambda wait function-updated-v2 --function-name "$API_FUNCTION"
           # Environment as a file: the CLI shorthand breaks on commas
           python3 -c 'import json, os; print(json.dumps({"Variables": {
-            "RAG_S3_BUCKET": os.environ["STORE_BUCKET"], "RAG_S3_KEY": "store.json",
+            "RAG_S3_BUCKET": os.environ["STORE_BUCKET"], "RAG_S3_KEY": "store.json", "RAG_UPLOAD_BUCKET": os.environ["UPLOAD_BUCKET"],
             "ALLOWED_ORIGINS": os.environ["DEV_UI_URL"], "ANTHROPIC_API_KEY": os.environ["ANTHROPIC_API_KEY"]}}))' > "$RUNNER_TEMP/env.json"
           aws lambda update-function-configuration --function-name "$API_FUNCTION" \
-            --timeout 60 --memory-size 512 --environment "file://$RUNNER_TEMP/env.json" >/dev/null
+            --timeout 60 --memory-size 2048 --environment "file://$RUNNER_TEMP/env.json" >/dev/null
           aws lambda wait function-updated-v2 --function-name "$API_FUNCTION"
           echo "Lambda $API_FUNCTION is updated"
 

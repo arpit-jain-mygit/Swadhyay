@@ -9,6 +9,8 @@ locals {
   name         = "${var.site_name}-${var.environment}"
   store_bucket = "${var.site_name}-${var.environment}-store-${local.account_id}-${var.region}"
   store_key    = "store.json"
+
+  uploads_bucket = "${var.site_name}-${var.environment}-uploads-${local.account_id}-${var.region}"
 }
 
 # ---------------------------------------------------------------------------
@@ -43,7 +45,58 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "store" {
 }
 
 # ---------------------------------------------------------------------------
-# The role the Lambda runs as: logs, and the document store only
+# Uploads bucket: large PDFs go here straight from the browser (presigned POST),
+# so they never pass through the Lambda's 6 MB request limit. Copies are deleted after ingest;
+# anything left behind is removed after one day.
+# ---------------------------------------------------------------------------
+resource "aws_s3_bucket" "uploads" {
+  bucket = local.uploads_bucket
+}
+
+resource "aws_s3_bucket_public_access_block" "uploads" {
+  bucket                  = aws_s3_bucket.uploads.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "uploads" {
+  bucket = aws_s3_bucket.uploads.id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "uploads" {
+  bucket = aws_s3_bucket.uploads.id
+  rule {
+    id     = "expire-leftovers"
+    status = "Enabled"
+    filter {
+      prefix = "uploads/"
+    }
+    expiration {
+      days = 1
+    }
+  }
+}
+
+# Lets the browser post the file directly to S3 from the UI's site
+resource "aws_s3_bucket_cors_configuration" "uploads" {
+  bucket = aws_s3_bucket.uploads.id
+  cors_rule {
+    allowed_origins = [var.ui_origin]
+    allowed_methods = ["POST"]
+    allowed_headers = ["*"]
+    max_age_seconds = 600
+  }
+}
+
+# ---------------------------------------------------------------------------
+# The role the Lambda runs as: logs, and the document store and uploads only
 # ---------------------------------------------------------------------------
 resource "aws_iam_role" "api" {
   name = "${local.name}-api-exec"
@@ -79,6 +132,17 @@ resource "aws_iam_role_policy" "api" {
         Action   = "s3:ListBucket"
         Resource = aws_s3_bucket.store.arn
       },
+      {
+        # Presigned POSTs are signed with this role, so it needs PutObject; reading and deleting the copy needs the rest
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"]
+        Resource = "${aws_s3_bucket.uploads.arn}/uploads/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = aws_s3_bucket.uploads.arn
+      },
     ]
   })
 }
@@ -107,14 +171,15 @@ resource "aws_lambda_function" "api" {
   runtime       = "python3.12"
   architectures = ["x86_64"]
   handler       = "app.lambda_handler.handler"
-  timeout       = 60 # Claude answers can take a while
-  memory_size   = 512
+  timeout       = 60   # Claude answers and large PDF extraction can take a while
+  memory_size   = 2048 # reading and extracting a 50 MB PDF needs room
   filename      = data.archive_file.placeholder.output_path
 
   environment {
     variables = {
-      RAG_S3_BUCKET = aws_s3_bucket.store.id
-      RAG_S3_KEY    = local.store_key
+      RAG_S3_BUCKET     = aws_s3_bucket.store.id
+      RAG_S3_KEY        = local.store_key
+      RAG_UPLOAD_BUCKET = aws_s3_bucket.uploads.id
     }
   }
 

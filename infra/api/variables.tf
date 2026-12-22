@@ -16,6 +16,12 @@ variable "site_name" {
   default     = "swadhyay"
 }
 
+variable "ui_origin" {
+  description = "Origin of the Swadhyay-UI site, allowed to post large PDFs to the uploads bucket"
+  type        = string
+  default     = "https://d3st9l26c8mhqz.cloudfront.net"
+}
+
 variable "deploy_role_name" {
   description = "The GitHub Actions deploy role made in ../deploy"
   type        = string
