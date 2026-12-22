@@ -10,13 +10,15 @@ import os
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from app.extract import ExtractionError, extract_text
 from app.generator import NO_ANSWER, ClaudeGenerator, Generator
 from app.retriever import search
-from app.store import DocumentStore
+from app.store import DocumentStore, storage_from_env
 
-ALLOWED_SUFFIXES = {".txt", ".md"}
+ALLOWED_SUFFIXES = {".txt", ".md", ".pdf"}
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB per file
 
 
@@ -62,8 +64,19 @@ def create_app(store: DocumentStore | None = None, generator: Generator | None =
         docs_url="/docs" if show_docs else None,
         redoc_url="/redoc" if show_docs else None,
     )
-    app.state.store = store or DocumentStore(Path(os.getenv("RAG_STORE_PATH", "data/store.json")))
+    app.state.store = store or DocumentStore(storage_from_env(os.environ))
     app.state.generator = generator  # created lazily on first question if None
+
+    # Browsers on other origins (the Swadhyay-UI site) may call this API.
+    # ALLOWED_ORIGINS is a comma-separated list, for example https://d1234.cloudfront.net
+    origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["Content-Type"],
+        )
 
     def get_store(request: Request) -> DocumentStore:
         return request.app.state.store
@@ -89,9 +102,9 @@ def create_app(store: DocumentStore | None = None, generator: Generator | None =
         if len(raw) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "File is larger than 5 MB")
         try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            raise HTTPException(400, "File must be UTF-8 text")
+            text = extract_text(Path(name).suffix, raw)
+        except ExtractionError as exc:
+            raise HTTPException(400, str(exc))
         return _ingest(store, name, text)
 
     @app.post("/documents/text", status_code=201)

@@ -1,6 +1,6 @@
 # Swadhyay
 
-Swadhyay is a document-only question answering service. You ingest `.txt` or `.md` files, then ask questions. Answers come only from the ingested documents. If the documents do not contain the answer, the service replies `I don't know.`
+Swadhyay is a document-only question answering service. You ingest `.txt`, `.md` or `.pdf` files, then ask questions. Answers come only from the ingested documents. If the documents do not contain the answer, the service replies `I don't know.`
 
 Any UI can call it over HTTP.
 
@@ -36,7 +36,7 @@ Optional environment variables:
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/documents` | Upload a `.txt` or `.md` file (multipart field `file`) |
+| POST | `/documents` | Upload a `.txt`, `.md` or `.pdf` file (multipart field `file`) |
 | POST | `/documents/text` | Ingest text as JSON: `{"name": "...", "text": "..."}` |
 | GET | `/documents` | List ingested documents |
 | DELETE | `/documents/{doc_id}` | Remove a document |
@@ -78,7 +78,7 @@ The tests use a fake LLM and make no API calls.
 ## Known limits
 
 - **Keyword matching, not meaning.** A question that uses different words from the document ("harmlessness" for "ahimsa") may get `I don't know.` Adding embeddings later would fix this, at the cost of an embedding provider.
-- **PDF is not supported yet.** Convert PDFs to text first.
+- **PDF text only.** Text is read from the PDF's text layer. Scanned PDFs (images with no text) are rejected, and encrypted PDFs are not supported.
 - **Small corpora.** Every question scores all chunks in memory. This is fine for a few thousand chunks.
 
 ## Plugging into a UI

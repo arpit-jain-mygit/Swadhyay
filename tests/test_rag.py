@@ -110,9 +110,55 @@ def test_docs_ui_is_off_by_default(monkeypatch):
     assert client.get("/openapi.json").status_code == 200
 
 
+def make_pdf(text: str) -> bytes:
+    """Build a minimal one-page PDF whose only content is the given text."""
+    stream = f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET"
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R "
+        "/Resources << /Font << /F1 5 0 R >> >> >>",
+        f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = "%PDF-1.4\n"
+    offsets = []
+    for i, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{body}\nendobj\n"
+    xref_at = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n"
+    out += "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+    return out.encode("latin-1")
+
+
+def test_pdf_upload_then_ask():
+    client, _ = make_client()
+    pdf = make_pdf("Satya means truthful speech")
+    r = client.post("/documents", files={"file": ("satya.pdf", pdf, "application/pdf")})
+    assert r.status_code == 201
+    body = client.post("/ask", json={"question": "What is satya?"}).json()
+    assert body["grounded"] is True
+    assert "truthful" in body["sources"][0]["text"]
+
+
+def test_pdf_with_no_text_is_rejected():
+    client, _ = make_client()
+    pdf = make_pdf("")  # a page with an empty text stream
+    r = client.post("/documents", files={"file": ("blank.pdf", pdf, "application/pdf")})
+    assert r.status_code == 400
+
+
+def test_corrupt_pdf_is_rejected():
+    client, _ = make_client()
+    r = client.post("/documents", files={"file": ("bad.pdf", b"not really a pdf", "application/pdf")})
+    assert r.status_code == 400
+
+
 def test_upload_rejects_unsupported_type():
     client, _ = make_client()
-    r = client.post("/documents", files={"file": ("doc.pdf", b"%PDF", "application/pdf")})
+    r = client.post("/documents", files={"file": ("doc.docx", b"PK", "application/octet-stream")})
     assert r.status_code == 400
 
 
