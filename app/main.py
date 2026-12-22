@@ -7,6 +7,7 @@ Run with:  uvicorn app.main:app --reload
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
@@ -46,6 +47,7 @@ class PresignRequest(BaseModel):
 class FromUploadRequest(BaseModel):
     upload_id: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=200)
+    pages_per_sheet: int = Field(default=1, ge=1, le=2)  # 2 = each PDF page holds two book pages
 
 
 class AskRequest(BaseModel):
@@ -60,6 +62,7 @@ class Source(BaseModel):
     text: str
     score: float
     page: int | None = None  # PDF page number, when the document is a PDF
+    printed_pages: list[int] | None = None  # printed book pages on that PDF page
     pdf_url: str | None = None  # temporary link that opens the PDF at that page
 
 
@@ -69,10 +72,17 @@ class AskResponse(BaseModel):
     sources: list[Source]
 
 
-def _ingest_pdf(store: DocumentStore, uploads: UploadStorage, name: str, pages: list[str], upload_key: str) -> dict:
+def _ingest_pdf(
+    store: DocumentStore,
+    uploads: UploadStorage,
+    name: str,
+    pages: list[str],
+    upload_key: str,
+    pages_per_sheet: int = 1,
+) -> dict:
     # Ingest the PDF page by page, keep a copy of the PDF for page links, then drop the temporary upload.
     try:
-        result = store.add_pages(name, pages)
+        result = store.add_pages(name, pages, pages_per_sheet=pages_per_sheet)
     except EmbeddingError:
         raise HTTPException(503, "Could not index this document right now. Try again.")
     pdf_key = pdf_key_for_doc(result["doc_id"])
@@ -199,7 +209,7 @@ def create_app(
             raise HTTPException(400, str(exc))
 
         if any(p.strip() for p in pages):
-            return _ingest_pdf(store, uploads, body.name, pages, key)
+            return _ingest_pdf(store, uploads, body.name, pages, key, body.pages_per_sheet)
 
         # No text layer, so this is a scan. Textract reads it in the background; the client polls.
         if ocr is None:
@@ -218,6 +228,7 @@ def create_app(
         job_id: str,
         upload_id: str,
         name: str,
+        pages_per_sheet: int = 1,
         store: DocumentStore = Depends(get_store),
         uploads: UploadStorage = Depends(get_uploads),
         ocr: Ocr | None = Depends(get_ocr),
@@ -241,7 +252,7 @@ def create_app(
         if not any(p.strip() for p in pages):
             uploads.delete(key)
             raise HTTPException(400, "No text could be read from this scan")
-        return JSONResponse(_ingest_pdf(store, uploads, name, pages, key), status_code=201)
+        return JSONResponse(_ingest_pdf(store, uploads, name, pages, key, pages_per_sheet), status_code=201)
 
     @app.post("/documents/reindex")
     def reindex(store: DocumentStore = Depends(get_store)) -> dict:
@@ -299,6 +310,10 @@ def create_app(
         grounded = answer != NO_ANSWER
         if not grounded:
             return AskResponse(answer=answer, grounded=False, sources=[])
+        # Show only the passages the answer cites ([1], [2] ...), so sources match the answer.
+        cited = {int(n) for n in re.findall(r"\[(\d+)\]", answer)}
+        if cited:
+            hits = [h for i, h in enumerate(hits, start=1) if i in cited]
         uploads = request.app.state.uploads
         links: dict[str, str | None] = {}  # one temporary link per PDF, shared by its sources
         sources = []
@@ -313,7 +328,7 @@ def create_app(
             sources.append(
                 Source(
                     doc_id=h.doc_id, doc_name=h.doc_name, chunk_id=h.chunk_id, text=h.text,
-                    score=h.score, page=h.page, pdf_url=pdf_url,
+                    score=h.score, page=h.page, printed_pages=h.printed, pdf_url=pdf_url,
                 )
             )
         return AskResponse(answer=answer, grounded=True, sources=sources)

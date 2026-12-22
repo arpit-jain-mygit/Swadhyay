@@ -16,6 +16,7 @@ from typing import Protocol
 
 from app.chunker import chunk_text
 from app.embeddings import DOCUMENT, Embedder
+from app.layout import printed_pages
 
 
 class Storage(Protocol):
@@ -94,18 +95,35 @@ class DocumentStore:
         """Ingest plain text (no page numbers)."""
         return self._add(name, [(None, text)])
 
-    def add_pages(self, name: str, pages: list[str], pdf_key: str | None = None) -> dict:
+    def add_pages(
+        self, name: str, pages: list[str], pdf_key: str | None = None, pages_per_sheet: int = 1
+    ) -> dict:
         """Ingest a PDF's text page by page, so every chunk knows its PDF page number.
 
         pages[i] is PDF page i + 1. pdf_key is the S3 copy of the PDF, if kept.
+        pages_per_sheet=2 means each PDF page holds two printed book pages.
         """
-        return self._add(name, [(i + 1, t) for i, t in enumerate(pages) if t.strip()], pdf_key)
+        parts = [(i + 1, t) for i, t in enumerate(pages) if t.strip()]
+        return self._add(name, parts, pdf_key, pages_per_sheet)
 
-    def _add(self, name: str, parts: list[tuple[int | None, str]], pdf_key: str | None = None) -> dict:
+    def _add(
+        self,
+        name: str,
+        parts: list[tuple[int | None, str]],
+        pdf_key: str | None = None,
+        pages_per_sheet: int = 1,
+    ) -> dict:
         doc_id = str(uuid.uuid4())
         pieces = [(page, piece) for page, text in parts for piece in chunk_text(text)]
         chunks = [
-            {"chunk_id": f"{doc_id}:{i}", "doc_id": doc_id, "doc_name": name, "text": piece, "page": page}
+            {
+                "chunk_id": f"{doc_id}:{i}",
+                "doc_id": doc_id,
+                "doc_name": name,
+                "text": piece,
+                "page": page,
+                "printed": printed_pages(page, pages_per_sheet) if page else None,
+            }
             for i, (page, piece) in enumerate(pieces)
         ]
         # Embed before saving: if the embedding service fails, nothing is stored half-done.

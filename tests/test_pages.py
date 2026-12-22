@@ -94,3 +94,36 @@ def test_textract_text_is_grouped_by_page():
     status, pages = TextractOcr("bucket", client=FakeTextractClient()).status("job-1")
     assert status == "SUCCEEDED"
     assert pages == ["पहला पेज", "दूसरा पेज\nदूसरी पंक्ति"]
+
+
+def test_sources_show_only_the_passages_the_answer_cites():
+    class CitesSecond:
+        def answer(self, question, passages):
+            return "Only the second passage answers this [2]."
+
+    client = TestClient(
+        create_app(store=DocumentStore(), generator=CitesSecond(), upload_storage=FakeUploads())
+    )
+    client.post("/documents/text", json={"name": "a", "text": "Ahimsa is the highest duty."})
+    client.post("/documents/text", json={"name": "b", "text": "Ahimsa means not hurting any living being."})
+    reply = client.post("/ask", json={"question": "ahimsa"}).json()
+    assert len(reply["sources"]) == 1
+    assert reply["sources"][0]["doc_name"] == "b"
+
+
+def test_two_page_spreads_report_printed_pages_and_keep_pdf_page_for_link():
+    uploads = FakeUploads()
+    client = TestClient(create_app(store=DocumentStore(), generator=FakeGenerator(), upload_storage=uploads))
+    store = client.app.state.store
+    spread_pages = ["cover", "printed one", "printed two and three"]
+    result = store.add_pages("book.pdf", spread_pages, pages_per_sheet=2)
+    store.set_pdf_key(result["doc_id"], f"pdfs/{result['doc_id']}.pdf")
+
+    chunks = {c["page"]: c for c in store.all_chunks()}
+    assert chunks[2]["printed"] == [1]
+    assert chunks[3]["printed"] == [2, 3]
+
+    reply = client.post("/ask", json={"question": "printed two"}).json()
+    source = next(s for s in reply["sources"] if s["page"] == 3)
+    assert source["printed_pages"] == [2, 3]
+    assert source["pdf_url"].endswith("#page=3")

@@ -32,6 +32,7 @@ class Passage:
     text: str
     score: float
     page: int | None = None  # PDF page number, when the document is a PDF
+    printed: list[int] | None = None  # printed book page numbers on that page, when known
 
 
 def tokenize(text: str) -> list[str]:
@@ -74,7 +75,8 @@ def search(query: str, chunks: list[dict], top_k: int = 4) -> list[Passage]:
         if score > 0:
             scored.append(
                 Passage(
-                    chunk["chunk_id"], chunk["doc_id"], chunk["doc_name"], chunk["text"], score, chunk.get("page")
+                    chunk["chunk_id"], chunk["doc_id"], chunk["doc_name"], chunk["text"], score,
+                    chunk.get("page"), chunk.get("printed"),
                 )
             )
 
@@ -124,7 +126,9 @@ def hybrid_search(
         if cid in meaning_rank:
             score += 1 / (RRF_K + meaning_rank[cid])
         c = by_id[cid]
-        fused.append(Passage(cid, c["doc_id"], c["doc_name"], c["text"], score, c.get("page")))
+        fused.append(
+            Passage(cid, c["doc_id"], c["doc_name"], c["text"], score, c.get("page"), c.get("printed"))
+        )
 
     fused.sort(key=lambda p: p.score, reverse=True)
     return fused[:top_k]
