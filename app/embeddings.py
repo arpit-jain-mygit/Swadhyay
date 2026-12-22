@@ -114,8 +114,13 @@ class GeminiEmbedder:
 
         embeddings = data.get("embeddings")
         if not isinstance(embeddings, list) or len(embeddings) != len(texts):
+            log.error("Gemini reply had no usable embeddings; keys=%s", list(data)[:5])
             raise EmbeddingError("Embedding service returned an unexpected reply")
-        return [normalize(e["values"]) for e in embeddings]
+        try:
+            return [normalize(e["values"]) for e in embeddings]
+        except (KeyError, TypeError) as exc:
+            log.error("Gemini reply item had an unexpected shape: %s", exc)
+            raise EmbeddingError("Embedding service returned an unexpected reply") from exc
 
 
 def embedder_from_env(env) -> GeminiEmbedder | None:
