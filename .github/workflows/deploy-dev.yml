@@ -1,0 +1,89 @@
+name: Deploy API to dev
+
+# Every merge to main deploys the API to the dev Lambda (swadhyay-dev-api).
+# The Lambda and its document bucket are made once by infra/api (Terraform).
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write   # lets this job ask AWS for a short-lived role (no keys)
+
+concurrency:
+  group: deploy-dev-api
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  API_FUNCTION: swadhyay-dev-api
+  STORE_BUCKET: swadhyay-dev-store-552808407801-ap-south-1
+
+jobs:
+  api:
+    name: Deploy the API to dev
+    runs-on: ubuntu-latest
+    outputs:
+      api_url: ${{ steps.url.outputs.api_url }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Get AWS credentials from GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: deploy-dev-api-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Package the API for Lambda
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/pkg" && mkdir -p "$RUNNER_TEMP/pkg"
+          python -m pip install -q --target "$RUNNER_TEMP/pkg" \
+            --platform manylinux2014_x86_64 --implementation cp --python-version 3.12 \
+            --only-binary=:all: -r requirements.txt
+          cp -R app "$RUNNER_TEMP/pkg/"
+          find "$RUNNER_TEMP/pkg" -name __pycache__ -type d -prune -exec rm -rf {} +
+          (cd "$RUNNER_TEMP/pkg" && zip -qr "$RUNNER_TEMP/function.zip" .)
+
+      - name: Upload the code and settings
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DEV_UI_URL: ${{ vars.DEV_UI_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANTHROPIC_API_KEY" ] || [ -z "$DEV_UI_URL" ]; then
+            echo "ANTHROPIC_API_KEY (secret) or DEV_UI_URL (variable) is not set; not changing the Lambda." >&2
+            exit 1
+          fi
+          aws lambda update-function-code --function-name "$API_FUNCTION" \
+            --zip-file "fileb://$RUNNER_TEMP/function.zip" >/dev/null
+          aws lambda wait function-updated-v2 --function-name "$API_FUNCTION"
+          # Environment as a file: the CLI shorthand breaks on commas
+          python3 -c 'import json, os; print(json.dumps({"Variables": {
+            "RAG_S3_BUCKET": os.environ["STORE_BUCKET"], "RAG_S3_KEY": "store.json",
+            "ALLOWED_ORIGINS": os.environ["DEV_UI_URL"], "ANTHROPIC_API_KEY": os.environ["ANTHROPIC_API_KEY"]}}))' > "$RUNNER_TEMP/env.json"
+          aws lambda update-function-configuration --function-name "$API_FUNCTION" \
+            --timeout 60 --memory-size 512 --environment "file://$RUNNER_TEMP/env.json" >/dev/null
+          aws lambda wait function-updated-v2 --function-name "$API_FUNCTION"
+          echo "Lambda $API_FUNCTION is updated"
+
+      - name: Find the API address
+        id: url
+        run: |
+          set -euo pipefail
+          API_URL=$(aws lambda get-function-url-config --function-name "$API_FUNCTION" --query FunctionUrl --output text)
+          echo "api_url=${API_URL%/}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the API
+        env:
+          API_URL: ${{ steps.url.outputs.api_url }}
+        run: |
+          set -euo pipefail
+          curl -fsS "$API_URL/health" | tee /dev/stderr | grep -q '"status":"ok"'
