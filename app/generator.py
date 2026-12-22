@@ -19,6 +19,8 @@ Rules you must follow without exception:
 3. Do not add opinions, interpretations, or examples that are not in the passages.
 4. If the passages do not contain the answer, reply with exactly: {NO_ANSWER}
 5. Cite the passage numbers you used in square brackets, for example [1] or [2][3].
+6. Be brief: at most four short bullet points, or two or three sentences.
+7. Do not repeat or copy the passages. Quote at most one short line, and only if it helps.
 """
 
 
@@ -34,7 +36,7 @@ def build_user_message(question: str, passages: list[str]) -> str:
 class ClaudeGenerator:
     """Calls the Claude Messages API. Needs the ANTHROPIC_API_KEY environment variable."""
 
-    def __init__(self, model: str | None = None, max_tokens: int = 500) -> None:
+    def __init__(self, model: str | None = None, max_tokens: int = 300) -> None:
         import anthropic  # imported here so tests can run without the SDK configured
 
         self._client = anthropic.Anthropic()
