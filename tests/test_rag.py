@@ -175,3 +175,18 @@ def test_list_and_delete_document():
 def test_prompt_contains_only_numbered_passages():
     msg = build_user_message("Q?", ["first", "second"])
     assert "[1] first" in msg and "[2] second" in msg and "Question: Q?" in msg
+
+
+def test_tokenizer_keeps_hindi_words_whole():
+    from app.retriever import tokenize
+
+    assert tokenize("दर्शन स्तुति") == ["दर्शन", "स्तुति"]
+
+
+def test_search_finds_hindi_passage():
+    chunks = [
+        {"chunk_id": "a", "doc_id": "d", "doc_name": "n", "text": "पाठ-1 दर्शन स्तुति प्रभु पतित पावन"},
+        {"chunk_id": "b", "doc_id": "d", "doc_name": "n", "text": "णमोकार महामंत्र पंच परमेष्ठी"},
+    ]
+    hits = search("दर्शन स्तुति किसकी है", chunks)
+    assert [h.chunk_id for h in hits] == ["a"]

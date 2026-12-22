@@ -35,7 +35,8 @@ class Passage:
 
 def tokenize(text: str) -> list[str]:
     # Lower-case words only; drop stopwords.
-    return [t for t in re.findall(r"\w+", text.lower()) if t not in STOPWORDS]
+    # Devanagari (Hindi) vowel signs are not \w characters, so the Devanagari block is added explicitly.
+    return [t for t in re.findall(r"[\w\u0900-\u097F]+", text.lower()) if t not in STOPWORDS]
 
 
 def search(query: str, chunks: list[dict], top_k: int = 4) -> list[Passage]:
