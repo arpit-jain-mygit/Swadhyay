@@ -26,11 +26,17 @@ class FakeUploads:
             raise UploadError("File is larger than 50 MB")
         return self.objects[key]
 
+    def copy(self, source_key, dest_key):
+        self.objects[dest_key] = self.objects[source_key]
+
     def delete(self, key):
         self.objects.pop(key, None)
 
     def exists(self, key):
         return key in self.objects
+
+    def presign_get(self, key):
+        return f"https://bucket.example.com/{key}?X-Amz-Expires=3600"
 
 
 def make_client(uploads=None):
@@ -63,7 +69,8 @@ def test_from_upload_ingests_pdf_and_deletes_it():
     r = client.post("/documents/from-upload", json={"upload_id": presign["upload_id"], "name": "satya.pdf"})
     assert r.status_code == 201
     assert r.json()["chunk_count"] == 1
-    assert uploads.objects == {}  # the PDF copy was removed
+    # The temporary upload is gone; only the kept copy under pdfs/ remains
+    assert [k.split('/')[0] for k in uploads.objects] == ["pdfs"]
 
     answer = client.post("/ask", json={"question": "What is satya?"}).json()
     assert answer["grounded"] is True

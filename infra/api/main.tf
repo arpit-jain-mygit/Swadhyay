@@ -136,7 +136,7 @@ resource "aws_iam_role_policy" "api" {
         # Presigned POSTs are signed with this role, so it needs PutObject; reading and deleting the copy needs the rest
         Effect   = "Allow"
         Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"]
-        Resource = "${aws_s3_bucket.uploads.arn}/uploads/*"
+        Resource = ["${aws_s3_bucket.uploads.arn}/uploads/*", "${aws_s3_bucket.uploads.arn}/pdfs/*"]
       },
       {
         Effect   = "Allow"

@@ -22,7 +22,7 @@ class OcrStatus:
 
 class Ocr(Protocol):
     def start(self, key: str) -> str: ...
-    def status(self, job_id: str) -> tuple[str, str]: ...
+    def status(self, job_id: str) -> tuple[str, list[str]]: ...
 
 
 class TextractOcr:
@@ -46,12 +46,12 @@ class TextractOcr:
         )
         return response["JobId"]
 
-    def status(self, job_id: str) -> tuple[str, str]:
-        """Return (status, text). Text is filled only when the job has succeeded.
+    def status(self, job_id: str) -> tuple[str, list[str]]:
+        """Return (status, pages). Pages are filled only when the job has succeeded.
 
-        Textract returns results in pages, so every page is read and joined.
+        pages[i] is the text of PDF page i + 1. Textract numbers its blocks by page.
         """
-        lines: list[str] = []
+        lines_by_page: dict[int, list[str]] = {}
         status = OcrStatus.IN_PROGRESS
         token = None
         while True:
@@ -63,9 +63,13 @@ class TextractOcr:
             if status == OcrStatus.FAILED:
                 raise OcrError(response.get("StatusMessage", "Textract could not read this file"))
             if status == OcrStatus.IN_PROGRESS:
-                return status, ""
-            lines += [b["Text"] for b in response.get("Blocks", []) if b.get("BlockType") == "LINE"]
+                return status, []
+            for block in response.get("Blocks", []):
+                if block.get("BlockType") == "LINE":
+                    lines_by_page.setdefault(block.get("Page", 1), []).append(block["Text"])
             token = response.get("NextToken")
             if not token:
                 break
-        return status, "\n".join(lines)
+        last = max(lines_by_page, default=0)
+        pages = ["\n".join(lines_by_page.get(n, [])) for n in range(1, last + 1)]
+        return status, pages

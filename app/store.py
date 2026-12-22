@@ -91,17 +91,40 @@ class DocumentStore:
         return self._embedder.embed([question], task="RETRIEVAL_QUERY")[0]
 
     def add(self, name: str, text: str) -> dict:
+        """Ingest plain text (no page numbers)."""
+        return self._add(name, [(None, text)])
+
+    def add_pages(self, name: str, pages: list[str], pdf_key: str | None = None) -> dict:
+        """Ingest a PDF's text page by page, so every chunk knows its PDF page number.
+
+        pages[i] is PDF page i + 1. pdf_key is the S3 copy of the PDF, if kept.
+        """
+        return self._add(name, [(i + 1, t) for i, t in enumerate(pages) if t.strip()], pdf_key)
+
+    def _add(self, name: str, parts: list[tuple[int | None, str]], pdf_key: str | None = None) -> dict:
         doc_id = str(uuid.uuid4())
+        pieces = [(page, piece) for page, text in parts for piece in chunk_text(text)]
         chunks = [
-            {"chunk_id": f"{doc_id}:{i}", "doc_id": doc_id, "doc_name": name, "text": c}
-            for i, c in enumerate(chunk_text(text))
+            {"chunk_id": f"{doc_id}:{i}", "doc_id": doc_id, "doc_name": name, "text": piece, "page": page}
+            for i, (page, piece) in enumerate(pieces)
         ]
         # Embed before saving: if the embedding service fails, nothing is stored half-done.
         self._attach_vectors(chunks)
         with self._lock:
-            self._docs[doc_id] = {"name": name, "chunks": chunks}
+            self._docs[doc_id] = {"name": name, "chunks": chunks, "pdf_key": pdf_key}
             self._save()
         return {"doc_id": doc_id, "name": name, "chunk_count": len(chunks)}
+
+    def pdf_key(self, doc_id: str) -> str | None:
+        with self._lock:
+            doc = self._docs.get(doc_id)
+            return doc.get("pdf_key") if doc else None
+
+    def set_pdf_key(self, doc_id: str, pdf_key: str) -> None:
+        with self._lock:
+            if doc_id in self._docs:
+                self._docs[doc_id]["pdf_key"] = pdf_key
+                self._save()
 
     def list_docs(self) -> list[dict]:
         with self._lock:

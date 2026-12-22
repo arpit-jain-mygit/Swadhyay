@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.embeddings import EmbeddingError, embedder_from_env
-from app.extract import ExtractionError, extract_text, pdf_text_layer
+from app.extract import ExtractionError, extract_text, pdf_pages
 from app.generator import NO_ANSWER, ClaudeGenerator, Generator
 from app.ocr import Ocr, OcrError, OcrStatus, TextractOcr
 from app.retriever import hybrid_search
@@ -27,6 +27,7 @@ from app.uploads import (
     UploadStorage,
     key_for_upload_id,
     new_upload_key,
+    pdf_key_for_doc,
 )
 
 ALLOWED_SUFFIXES = {".txt", ".md", ".pdf"}
@@ -58,12 +59,27 @@ class Source(BaseModel):
     chunk_id: str
     text: str
     score: float
+    page: int | None = None  # PDF page number, when the document is a PDF
+    pdf_url: str | None = None  # temporary link that opens the PDF at that page
 
 
 class AskResponse(BaseModel):
     answer: str
     grounded: bool  # False when the answer is NO_ANSWER
     sources: list[Source]
+
+
+def _ingest_pdf(store: DocumentStore, uploads: UploadStorage, name: str, pages: list[str], upload_key: str) -> dict:
+    # Ingest the PDF page by page, keep a copy of the PDF for page links, then drop the temporary upload.
+    try:
+        result = store.add_pages(name, pages)
+    except EmbeddingError:
+        raise HTTPException(503, "Could not index this document right now. Try again.")
+    pdf_key = pdf_key_for_doc(result["doc_id"])
+    uploads.copy(upload_key, pdf_key)
+    store.set_pdf_key(result["doc_id"], pdf_key)
+    uploads.delete(upload_key)
+    return result
 
 
 def _ingest(store: DocumentStore, name: str, text: str) -> dict:
@@ -159,6 +175,9 @@ def create_app(
         form = uploads.presign_post(key)
         return {"upload_id": upload_id, "url": form["url"], "fields": form["fields"], "max_bytes": MAX_PDF_BYTES}
 
+    def get_uploads_optional(request: Request) -> UploadStorage | None:
+        return request.app.state.uploads
+
     def get_ocr(request: Request) -> Ocr | None:
         return request.app.state.ocr
 
@@ -175,14 +194,12 @@ def create_app(
         try:
             key = key_for_upload_id(body.upload_id)
             raw = uploads.read(key, MAX_PDF_BYTES)
-            text = pdf_text_layer(raw)
+            pages = pdf_pages(raw)
         except (UploadError, ExtractionError) as exc:
             raise HTTPException(400, str(exc))
 
-        if text.strip():
-            result = _ingest(store, body.name, text)
-            uploads.delete(key)  # the document is kept as text; the PDF copy is not needed
-            return result
+        if any(p.strip() for p in pages):
+            return _ingest_pdf(store, uploads, body.name, pages, key)
 
         # No text layer, so this is a scan. Textract reads it in the background; the client polls.
         if ocr is None:
@@ -216,17 +233,15 @@ def create_app(
             # Either already ingested (the copy is deleted then) or never uploaded
             raise HTTPException(404, "Upload not found, or already ingested")
         try:
-            status, text = ocr.status(job_id)
+            status, pages = ocr.status(job_id)
         except OcrError as exc:
             raise HTTPException(422, str(exc))
         if status == OcrStatus.IN_PROGRESS:
             return JSONResponse({"status": "processing"}, status_code=202)
-        if not text.strip():
+        if not any(p.strip() for p in pages):
             uploads.delete(key)
             raise HTTPException(400, "No text could be read from this scan")
-        result = _ingest(store, name, text)
-        uploads.delete(key)
-        return JSONResponse(result, status_code=201)
+        return JSONResponse(_ingest_pdf(store, uploads, name, pages, key), status_code=201)
 
     @app.post("/documents/reindex")
     def reindex(store: DocumentStore = Depends(get_store)) -> dict:
@@ -246,9 +261,16 @@ def create_app(
         return store.list_docs()
 
     @app.delete("/documents/{doc_id}", status_code=204)
-    def delete_document(doc_id: str, store: DocumentStore = Depends(get_store)) -> None:
+    def delete_document(
+        doc_id: str,
+        store: DocumentStore = Depends(get_store),
+        uploads: UploadStorage | None = Depends(get_uploads_optional),
+    ) -> None:
+        pdf_key = store.pdf_key(doc_id)
         if not store.delete(doc_id):
             raise HTTPException(404, "Document not found")
+        if pdf_key and uploads is not None:
+            uploads.delete(pdf_key)  # the kept PDF goes with the document
 
     @app.post("/ask", response_model=AskResponse)
     def ask(
@@ -275,11 +297,26 @@ def create_app(
 
         answer = generator.answer(body.question, [h.text for h in hits])
         grounded = answer != NO_ANSWER
-        sources = [
-            Source(doc_id=h.doc_id, doc_name=h.doc_name, chunk_id=h.chunk_id, text=h.text, score=h.score)
-            for h in hits
-        ] if grounded else []
-        return AskResponse(answer=answer, grounded=grounded, sources=sources)
+        if not grounded:
+            return AskResponse(answer=answer, grounded=False, sources=[])
+        uploads = request.app.state.uploads
+        links: dict[str, str | None] = {}  # one temporary link per PDF, shared by its sources
+        sources = []
+        for h in hits:
+            pdf_url = None
+            if h.page is not None and uploads is not None:
+                if h.doc_id not in links:
+                    pdf_key = store.pdf_key(h.doc_id)
+                    links[h.doc_id] = uploads.presign_get(pdf_key) if pdf_key else None
+                if links[h.doc_id]:
+                    pdf_url = f"{links[h.doc_id]}#page={h.page}"
+            sources.append(
+                Source(
+                    doc_id=h.doc_id, doc_name=h.doc_name, chunk_id=h.chunk_id, text=h.text,
+                    score=h.score, page=h.page, pdf_url=pdf_url,
+                )
+            )
+        return AskResponse(answer=answer, grounded=True, sources=sources)
 
     return app
 

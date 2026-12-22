@@ -30,14 +30,17 @@ def extract_text(filename_suffix: str, raw: bytes) -> str:
         raise ExtractionError("File must be UTF-8 text") from exc
 
 
-def pdf_text_layer(raw: bytes) -> str:
-    """Return the PDF's embedded text, or "" if it has none (a scan)."""
+def pdf_pages(raw: bytes) -> list[str]:
+    """Return the embedded text of each page, in order ("" for a page with no text)."""
     try:
         reader = PdfReader(io.BytesIO(raw))
         if reader.is_encrypted:
             raise ExtractionError("Encrypted PDFs are not supported")
-        pages = [page.extract_text() or "" for page in reader.pages]
+        return [(page.extract_text() or "").strip() for page in reader.pages]
     except PdfReadError as exc:
         raise ExtractionError("File is not a readable PDF") from exc
 
-    return "\n\n".join(p.strip() for p in pages if p.strip())
+
+def pdf_text_layer(raw: bytes) -> str:
+    """Return the PDF's embedded text, or "" if it has none (a scan)."""
+    return "\n\n".join(p for p in pdf_pages(raw) if p)

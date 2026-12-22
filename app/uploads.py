@@ -14,7 +14,9 @@ from typing import Protocol
 
 MAX_PDF_BYTES = 50 * 1024 * 1024  # 50 MB
 PRESIGN_EXPIRES_SECONDS = 600     # 10 minutes to finish the upload
-UPLOAD_PREFIX = "uploads/"
+UPLOAD_PREFIX = "uploads/"  # temporary copies, deleted after ingest (1-day lifecycle rule)
+PDF_PREFIX = "pdfs/"  # the kept copy of each ingested PDF, so its pages can be opened
+LINK_EXPIRES_SECONDS = 3600  # a page link works for one hour
 
 
 class UploadError(ValueError):
@@ -24,8 +26,10 @@ class UploadError(ValueError):
 class UploadStorage(Protocol):
     def presign_post(self, key: str) -> dict: ...
     def read(self, key: str, max_bytes: int) -> bytes: ...
+    def copy(self, source_key: str, dest_key: str) -> None: ...
     def delete(self, key: str) -> None: ...
     def exists(self, key: str) -> bool: ...
+    def presign_get(self, key: str) -> str: ...
 
 
 class S3UploadStorage:
@@ -76,6 +80,18 @@ class S3UploadStorage:
         obj = self.client.get_object(Bucket=self._bucket, Key=key)
         return obj["Body"].read()
 
+    def copy(self, source_key: str, dest_key: str) -> None:
+        self.client.copy_object(
+            Bucket=self._bucket, Key=dest_key, CopySource={"Bucket": self._bucket, "Key": source_key}
+        )
+
+    def presign_get(self, key: str) -> str:
+        return self.client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": self._bucket, "Key": key},
+            ExpiresIn=LINK_EXPIRES_SECONDS,
+        )
+
     def delete(self, key: str) -> None:
         self.client.delete_object(Bucket=self._bucket, Key=key)
 
@@ -95,6 +111,11 @@ def new_upload_key() -> tuple[str, str]:
     """Return (upload_id, S3 key) for a new PDF upload."""
     upload_id = str(uuid.uuid4())
     return upload_id, f"{UPLOAD_PREFIX}{upload_id}.pdf"
+
+
+def pdf_key_for_doc(doc_id: str) -> str:
+    # The kept PDF is named by document id, which only the server creates.
+    return f"{PDF_PREFIX}{doc_id}.pdf"
 
 
 def key_for_upload_id(upload_id: str) -> str:

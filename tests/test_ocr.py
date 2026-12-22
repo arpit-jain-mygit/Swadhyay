@@ -27,8 +27,8 @@ class FakeOcr:
             raise OcrError("Textract could not read this file")
         if self.pending_polls > 0:
             self.pending_polls -= 1
-            return "IN_PROGRESS", ""
-        return "SUCCEEDED", self.text
+            return "IN_PROGRESS", []
+        return "SUCCEEDED", [self.text]  # one page
 
 
 def make_client(ocr):
@@ -74,7 +74,8 @@ def test_polling_then_ingests_scan_text_and_deletes_copy():
 
     assert done.status_code == 201
     assert done.json()["name"] == "scan.pdf"
-    assert uploads.objects == {}  # copy deleted
+    # The temporary upload is gone; only the kept copy under pdfs/ remains
+    assert [k.split('/')[0] for k in uploads.objects] == ["pdfs"]
     assert client.post("/ask", json={"question": "What is satya?"}).json()["grounded"] is True
 
 
