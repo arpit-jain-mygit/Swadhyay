@@ -10,11 +10,13 @@ import os
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from app.extract import ExtractionError, extract_text
+from app.extract import ExtractionError, extract_text, pdf_text_layer
 from app.generator import NO_ANSWER, ClaudeGenerator, Generator
+from app.ocr import Ocr, OcrError, OcrStatus, TextractOcr
 from app.retriever import search
 from app.store import DocumentStore, storage_from_env
 from app.uploads import (
@@ -74,6 +76,7 @@ def create_app(
     store: DocumentStore | None = None,
     generator: Generator | None = None,
     upload_storage: UploadStorage | None = None,
+    ocr: Ocr | None = None,
 ) -> FastAPI:
     """Build the app. Tests pass in their own store and a fake generator."""
     # The Swagger UI page is off by default so the service is API-only.
@@ -89,6 +92,8 @@ def create_app(
     # Large PDF uploads go to this S3 bucket. Not configured means the presign endpoints answer 503.
     upload_bucket = os.getenv("RAG_UPLOAD_BUCKET")
     app.state.uploads = upload_storage or (S3UploadStorage(upload_bucket) if upload_bucket else None)
+    # Scanned PDFs are read by Textract from the same bucket. Without a bucket, scans are rejected.
+    app.state.ocr = ocr or (TextractOcr(upload_bucket) if upload_bucket else None)
     app.state.generator = generator  # created lazily on first question if None
 
     # Browsers on other origins (the Swadhyay-UI site) may call this API.
@@ -145,24 +150,74 @@ def create_app(
         form = uploads.presign_post(key)
         return {"upload_id": upload_id, "url": form["url"], "fields": form["fields"], "max_bytes": MAX_PDF_BYTES}
 
+    def get_ocr(request: Request) -> Ocr | None:
+        return request.app.state.ocr
+
     @app.post("/documents/from-upload", status_code=201)
     def ingest_upload(
         body: FromUploadRequest,
         store: DocumentStore = Depends(get_store),
         uploads: UploadStorage = Depends(get_uploads),
-    ) -> dict:
+        ocr: Ocr | None = Depends(get_ocr),
+    ):
         # Step 2: read the PDF the browser put in S3, extract its text, and ingest it.
         if not body.name.lower().endswith(".pdf"):
             raise HTTPException(400, "Only .pdf files can be uploaded this way")
         try:
             key = key_for_upload_id(body.upload_id)
             raw = uploads.read(key, MAX_PDF_BYTES)
-            text = extract_text(".pdf", raw)
+            text = pdf_text_layer(raw)
         except (UploadError, ExtractionError) as exc:
             raise HTTPException(400, str(exc))
-        result = _ingest(store, body.name, text)
-        uploads.delete(key)  # the document is kept as text; the PDF copy is not needed
-        return result
+
+        if text.strip():
+            result = _ingest(store, body.name, text)
+            uploads.delete(key)  # the document is kept as text; the PDF copy is not needed
+            return result
+
+        # No text layer, so this is a scan. Textract reads it in the background; the client polls.
+        if ocr is None:
+            raise HTTPException(400, "This PDF is a scan (no text layer), and OCR is not configured")
+        try:
+            job_id = ocr.start(key)
+        except Exception:
+            raise HTTPException(502, "Could not start reading the scan. Try again.")
+        return JSONResponse(
+            {"status": "processing", "job_id": job_id, "upload_id": body.upload_id, "name": body.name},
+            status_code=202,
+        )
+
+    @app.get("/documents/ocr/{job_id}")
+    def ocr_status(
+        job_id: str,
+        upload_id: str,
+        name: str,
+        store: DocumentStore = Depends(get_store),
+        uploads: UploadStorage = Depends(get_uploads),
+        ocr: Ocr | None = Depends(get_ocr),
+    ):
+        # Step 3 for scans: check the Textract job; when it has finished, ingest the text.
+        if ocr is None:
+            raise HTTPException(400, "OCR is not configured")
+        try:
+            key = key_for_upload_id(upload_id)
+        except UploadError as exc:
+            raise HTTPException(400, str(exc))
+        if not uploads.exists(key):
+            # Either already ingested (the copy is deleted then) or never uploaded
+            raise HTTPException(404, "Upload not found, or already ingested")
+        try:
+            status, text = ocr.status(job_id)
+        except OcrError as exc:
+            raise HTTPException(422, str(exc))
+        if status == OcrStatus.IN_PROGRESS:
+            return JSONResponse({"status": "processing"}, status_code=202)
+        if not text.strip():
+            uploads.delete(key)
+            raise HTTPException(400, "No text could be read from this scan")
+        result = _ingest(store, name, text)
+        uploads.delete(key)
+        return JSONResponse(result, status_code=201)
 
     @app.post("/documents/text", status_code=201)
     def upload_text(body: TextDocument, store: DocumentStore = Depends(get_store)) -> dict:

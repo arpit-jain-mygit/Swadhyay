@@ -29,6 +29,9 @@ class FakeUploads:
     def delete(self, key):
         self.objects.pop(key, None)
 
+    def exists(self, key):
+        return key in self.objects
+
 
 def make_client(uploads=None):
     uploads = uploads if uploads is not None else FakeUploads()

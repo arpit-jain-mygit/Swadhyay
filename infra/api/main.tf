@@ -143,6 +143,12 @@ resource "aws_iam_role_policy" "api" {
         Action   = "s3:ListBucket"
         Resource = aws_s3_bucket.uploads.arn
       },
+      {
+        # Scanned PDFs: Textract reads them in the background (these actions do not support resource limits)
+        Effect   = "Allow"
+        Action   = ["textract:StartDocumentTextDetection", "textract:GetDocumentTextDetection"]
+        Resource = "*"
+      },
     ]
   })
 }

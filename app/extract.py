@@ -1,7 +1,8 @@
 """Turns uploaded file bytes into plain text.
 
 Text and Markdown files are decoded as UTF-8. PDFs are read page by page with
-pypdf. Scanned PDFs (images with no text layer) give no text and are rejected.
+pypdf. A PDF with no text layer (a scanned image) gives an empty string here;
+the caller then sends it to OCR (see app/ocr.py).
 """
 
 from __future__ import annotations
@@ -19,14 +20,18 @@ class ExtractionError(ValueError):
 def extract_text(filename_suffix: str, raw: bytes) -> str:
     suffix = filename_suffix.lower()
     if suffix == ".pdf":
-        return _extract_pdf(raw)
+        text = pdf_text_layer(raw)
+        if not text:
+            raise ExtractionError("PDF has no extractable text (it may be a scanned image)")
+        return text
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ExtractionError("File must be UTF-8 text") from exc
 
 
-def _extract_pdf(raw: bytes) -> str:
+def pdf_text_layer(raw: bytes) -> str:
+    """Return the PDF's embedded text, or "" if it has none (a scan)."""
     try:
         reader = PdfReader(io.BytesIO(raw))
         if reader.is_encrypted:
@@ -35,7 +40,4 @@ def _extract_pdf(raw: bytes) -> str:
     except PdfReadError as exc:
         raise ExtractionError("File is not a readable PDF") from exc
 
-    text = "\n\n".join(p.strip() for p in pages if p.strip())
-    if not text:
-        raise ExtractionError("PDF has no extractable text (it may be a scanned image)")
-    return text
+    return "\n\n".join(p.strip() for p in pages if p.strip())

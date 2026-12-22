@@ -25,6 +25,7 @@ class UploadStorage(Protocol):
     def presign_post(self, key: str) -> dict: ...
     def read(self, key: str, max_bytes: int) -> bytes: ...
     def delete(self, key: str) -> None: ...
+    def exists(self, key: str) -> bool: ...
 
 
 class S3UploadStorage:
@@ -77,6 +78,17 @@ class S3UploadStorage:
 
     def delete(self, key: str) -> None:
         self.client.delete_object(Bucket=self._bucket, Key=key)
+
+    def exists(self, key: str) -> bool:
+        from botocore.exceptions import ClientError
+
+        try:
+            self.client.head_object(Bucket=self._bucket, Key=key)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return False
+            raise
+        return True
 
 
 def new_upload_key() -> tuple[str, str]:
