@@ -30,6 +30,8 @@ Optional environment variables:
 |---|---|---|
 | `ANTHROPIC_API_KEY` | (required for `/ask`) | Claude API key |
 | `RAG_MODEL` | `claude-sonnet-5-6` | Claude model used for answers |
+| `GEMINI_API_KEY` | (optional) | Turns on semantic search with Google's `gemini-embedding-001`. Without it, search is keyword-only |
+| `RAG_MIN_SIMILARITY` | `0.6` | Passages less similar than this to the question are ignored. Tune with live tests |
 | `RAG_STORE_PATH` | `data/store.json` | Where ingested documents are saved |
 
 ## Endpoints
@@ -40,6 +42,7 @@ Optional environment variables:
 | POST | `/documents/text` | Ingest text as JSON: `{"name": "...", "text": "..."}` |
 | GET | `/documents` | List ingested documents |
 | DELETE | `/documents/{doc_id}` | Remove a document |
+| POST | `/documents/reindex` | Add meaning-vectors to documents saved before semantic search was turned on |
 | POST | `/ask` | Ask a question: `{"question": "...", "top_k": 4}` |
 | GET | `/health` | Health check |
 

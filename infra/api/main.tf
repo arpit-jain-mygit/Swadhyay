@@ -177,7 +177,7 @@ resource "aws_lambda_function" "api" {
   runtime       = "python3.12"
   architectures = ["x86_64"]
   handler       = "app.lambda_handler.handler"
-  timeout       = 60   # Claude answers and large PDF extraction can take a while
+  timeout       = 300  # Claude answers, embedding large documents and PDF extraction can take a while
   memory_size   = 2048 # reading and extracting a 50 MB PDF needs room
   filename      = data.archive_file.placeholder.output_path
 

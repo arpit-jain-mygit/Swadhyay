@@ -14,10 +14,11 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from app.embeddings import EmbeddingError, embedder_from_env
 from app.extract import ExtractionError, extract_text, pdf_text_layer
 from app.generator import NO_ANSWER, ClaudeGenerator, Generator
 from app.ocr import Ocr, OcrError, OcrStatus, TextractOcr
-from app.retriever import search
+from app.retriever import hybrid_search
 from app.store import DocumentStore, storage_from_env
 from app.uploads import (
     MAX_PDF_BYTES,
@@ -69,7 +70,10 @@ def _ingest(store: DocumentStore, name: str, text: str) -> dict:
     # Shared rule for both upload endpoints: text must not be blank.
     if not text.strip():
         raise HTTPException(400, "Document is empty")
-    return store.add(name, text)
+    try:
+        return store.add(name, text)
+    except EmbeddingError:
+        raise HTTPException(503, "Could not index this document right now. Try again.")
 
 
 def create_app(
@@ -88,7 +92,12 @@ def create_app(
         docs_url="/docs" if show_docs else None,
         redoc_url="/redoc" if show_docs else None,
     )
-    app.state.store = store or DocumentStore(storage_from_env(os.environ))
+    # With GEMINI_API_KEY set, chunks get meaning-vectors so questions can match by meaning.
+    app.state.store = store or DocumentStore(
+        storage_from_env(os.environ), embedder=embedder_from_env(os.environ)
+    )
+    # Passages below this similarity to the question are ignored (tune with live tests).
+    app.state.min_similarity = float(os.getenv("RAG_MIN_SIMILARITY", "0.6"))
     # Large PDF uploads go to this S3 bucket. Not configured means the presign endpoints answer 503.
     upload_bucket = os.getenv("RAG_UPLOAD_BUCKET")
     app.state.uploads = upload_storage or (S3UploadStorage(upload_bucket) if upload_bucket else None)
@@ -219,6 +228,14 @@ def create_app(
         uploads.delete(key)
         return JSONResponse(result, status_code=201)
 
+    @app.post("/documents/reindex")
+    def reindex(store: DocumentStore = Depends(get_store)) -> dict:
+        # Adds meaning-vectors to documents saved before semantic search was turned on.
+        try:
+            return {"embedded": store.reindex()}
+        except EmbeddingError:
+            raise HTTPException(503, "Embedding service is unavailable. Try again.")
+
     @app.post("/documents/text", status_code=201)
     def upload_text(body: TextDocument, store: DocumentStore = Depends(get_store)) -> dict:
         # JSON upload: send the document text directly, no file or multipart needed.
@@ -235,11 +252,22 @@ def create_app(
 
     @app.post("/ask", response_model=AskResponse)
     def ask(
+        request: Request,
         body: AskRequest,
         store: DocumentStore = Depends(get_store),
         generator: Generator = Depends(get_generator),
     ) -> AskResponse:
-        hits = search(body.question, store.all_chunks(), top_k=body.top_k)
+        try:
+            query_vector = store.embed_query(body.question)
+        except EmbeddingError:
+            raise HTTPException(503, "Search is temporarily unavailable. Try again.")
+        hits = hybrid_search(
+            body.question,
+            store.all_chunks(),
+            query_vector,
+            top_k=body.top_k,
+            min_similarity=request.app.state.min_similarity,
+        )
 
         # No keyword match in any document: do not call the LLM at all.
         if not hits:

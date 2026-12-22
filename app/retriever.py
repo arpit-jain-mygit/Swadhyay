@@ -77,3 +77,51 @@ def search(query: str, chunks: list[dict], top_k: int = 4) -> list[Passage]:
 
     scored.sort(key=lambda p: p.score, reverse=True)
     return scored[:top_k]
+
+
+RRF_K = 60  # standard constant for reciprocal rank fusion; damps the effect of rank differences
+
+
+def hybrid_search(
+    query: str,
+    chunks: list[dict],
+    query_vector: list[float] | None,
+    top_k: int = 4,
+    min_similarity: float = 0.6,
+) -> list[Passage]:
+    """Combine keyword (BM25) and meaning (vector) ranking.
+
+    A chunk is kept if it shares a word with the question, or if its vector is
+    close enough to the question's vector (cosine >= min_similarity). Kept
+    chunks are ranked by reciprocal rank fusion, so a chunk that ranks well in
+    both lists comes first. With no query_vector this is plain keyword search.
+    """
+    keyword = search(query, chunks, top_k=len(chunks))
+    if query_vector is None:
+        return keyword[:top_k]
+
+    from app.embeddings import dot
+
+    keyword_rank = {p.chunk_id: r for r, p in enumerate(keyword, start=1)}
+    similarity = {
+        c["chunk_id"]: dot(query_vector, c["vector"]) for c in chunks if "vector" in c
+    }
+    meaning_rank = {
+        cid: r
+        for r, cid in enumerate(sorted(similarity, key=similarity.get, reverse=True), start=1)
+    }
+
+    by_id = {c["chunk_id"]: c for c in chunks}
+    kept = set(keyword_rank) | {cid for cid, s in similarity.items() if s >= min_similarity}
+    fused: list[Passage] = []
+    for cid in kept:
+        score = 0.0
+        if cid in keyword_rank:
+            score += 1 / (RRF_K + keyword_rank[cid])
+        if cid in meaning_rank:
+            score += 1 / (RRF_K + meaning_rank[cid])
+        c = by_id[cid]
+        fused.append(Passage(cid, c["doc_id"], c["doc_name"], c["text"], score))
+
+    fused.sort(key=lambda p: p.score, reverse=True)
+    return fused[:top_k]

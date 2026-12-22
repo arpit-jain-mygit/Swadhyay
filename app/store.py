@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Protocol
 
 from app.chunker import chunk_text
+from app.embeddings import DOCUMENT, Embedder
 
 
 class Storage(Protocol):
@@ -73,11 +74,21 @@ class S3Storage:
 
 
 class DocumentStore:
-    def __init__(self, storage: Storage | None = None) -> None:
+    def __init__(self, storage: Storage | None = None, embedder: Embedder | None = None) -> None:
         self._storage = storage
+        self._embedder = embedder  # None means keyword search only
         self._lock = threading.Lock()
-        # doc_id -> {"name": str, "chunks": [{"chunk_id", "doc_id", "doc_name", "text"}]}
+        # doc_id -> {"name": str, "chunks": [{"chunk_id", "doc_id", "doc_name", "text", "vector"?}]}
         self._docs: dict[str, dict] = storage.load() if storage else {}
+
+    @property
+    def has_embedder(self) -> bool:
+        return self._embedder is not None
+
+    def embed_query(self, question: str) -> list[float] | None:
+        if self._embedder is None:
+            return None
+        return self._embedder.embed([question], task="RETRIEVAL_QUERY")[0]
 
     def add(self, name: str, text: str) -> dict:
         doc_id = str(uuid.uuid4())
@@ -85,6 +96,8 @@ class DocumentStore:
             {"chunk_id": f"{doc_id}:{i}", "doc_id": doc_id, "doc_name": name, "text": c}
             for i, c in enumerate(chunk_text(text))
         ]
+        # Embed before saving: if the embedding service fails, nothing is stored half-done.
+        self._attach_vectors(chunks)
         with self._lock:
             self._docs[doc_id] = {"name": name, "chunks": chunks}
             self._save()
@@ -108,6 +121,24 @@ class DocumentStore:
     def all_chunks(self) -> list[dict]:
         with self._lock:
             return [c for v in self._docs.values() for c in v["chunks"]]
+
+    def reindex(self) -> int:
+        # Gives vectors to chunks saved before semantic search was turned on.
+        if self._embedder is None:
+            return 0
+        with self._lock:
+            missing = [c for v in self._docs.values() for c in v["chunks"] if "vector" not in c]
+        self._attach_vectors(missing)
+        with self._lock:
+            self._save()
+        return len(missing)
+
+    def _attach_vectors(self, chunks: list[dict]) -> None:
+        if self._embedder is None or not chunks:
+            return
+        vectors = self._embedder.embed([c["text"] for c in chunks], task=DOCUMENT)
+        for chunk, vector in zip(chunks, vectors):
+            chunk["vector"] = vector
 
     def _save(self) -> None:
         if self._storage:
