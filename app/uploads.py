@@ -35,9 +35,17 @@ class S3UploadStorage:
     @property
     def client(self):
         if self._client is None:
-            import boto3
+            import os
 
-            self._client = boto3.client("s3")
+            import boto3
+            from botocore.config import Config
+
+            # Regional endpoint and SigV4: browsers posting to a global S3 URL get a 307 redirect
+            self._client = boto3.client(
+                "s3",
+                region_name=os.getenv("AWS_REGION", "ap-south-1"),
+                config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+            )
         return self._client
 
     def presign_post(self, key: str) -> dict:
