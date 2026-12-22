@@ -45,7 +45,6 @@ class ClaudeGenerator:
         response = self._client.messages.create(
             model=self._model,
             max_tokens=self._max_tokens,
-            temperature=0,  # no creative variation; stay close to the text
             system=SYSTEM_PROMPT,
             messages=[{"role": "user", "content": build_user_message(question, passages)}],
         )
