@@ -1,0 +1,134 @@
+"""FastAPI service: ingest documents, list/delete them, and ask questions.
+
+Any UI (Angular, React, mobile, plain HTML) calls these endpoints over HTTP.
+Run with:  uvicorn app.main:app --reload
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field
+
+from app.generator import NO_ANSWER, ClaudeGenerator, Generator
+from app.retriever import search
+from app.store import DocumentStore
+
+ALLOWED_SUFFIXES = {".txt", ".md"}
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB per file
+
+
+class TextDocument(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=MAX_UPLOAD_BYTES)
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    top_k: int = Field(default=4, ge=1, le=10)
+
+
+class Source(BaseModel):
+    doc_id: str
+    doc_name: str
+    chunk_id: str
+    text: str
+    score: float
+
+
+class AskResponse(BaseModel):
+    answer: str
+    grounded: bool  # False when the answer is NO_ANSWER
+    sources: list[Source]
+
+
+def _ingest(store: DocumentStore, name: str, text: str) -> dict:
+    # Shared rule for both upload endpoints: text must not be blank.
+    if not text.strip():
+        raise HTTPException(400, "Document is empty")
+    return store.add(name, text)
+
+
+def create_app(store: DocumentStore | None = None, generator: Generator | None = None) -> FastAPI:
+    """Build the app. Tests pass in their own store and a fake generator."""
+    # The Swagger UI page is off by default so the service is API-only.
+    # Set SWADHYAY_DOCS=1 to turn it on while developing.
+    show_docs = os.getenv("SWADHYAY_DOCS") == "1"
+    app = FastAPI(
+        title="Swadhyay",
+        version="1.0.0",
+        docs_url="/docs" if show_docs else None,
+        redoc_url="/redoc" if show_docs else None,
+    )
+    app.state.store = store or DocumentStore(Path(os.getenv("RAG_STORE_PATH", "data/store.json")))
+    app.state.generator = generator  # created lazily on first question if None
+
+    def get_store(request: Request) -> DocumentStore:
+        return request.app.state.store
+
+    def get_generator(request: Request) -> Generator:
+        if request.app.state.generator is None:
+            request.app.state.generator = ClaudeGenerator()
+        return request.app.state.generator
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"status": "ok"}
+
+    @app.post("/documents", status_code=201)
+    async def upload_document(
+        file: UploadFile = File(...), store: DocumentStore = Depends(get_store)
+    ) -> dict:
+        # Multipart upload of a .txt or .md file.
+        name = file.filename or "untitled.txt"
+        if Path(name).suffix.lower() not in ALLOWED_SUFFIXES:
+            raise HTTPException(400, f"Only {', '.join(sorted(ALLOWED_SUFFIXES))} files are accepted")
+        raw = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "File is larger than 5 MB")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(400, "File must be UTF-8 text")
+        return _ingest(store, name, text)
+
+    @app.post("/documents/text", status_code=201)
+    def upload_text(body: TextDocument, store: DocumentStore = Depends(get_store)) -> dict:
+        # JSON upload: send the document text directly, no file or multipart needed.
+        return _ingest(store, body.name, body.text)
+
+    @app.get("/documents")
+    def list_documents(store: DocumentStore = Depends(get_store)) -> list[dict]:
+        return store.list_docs()
+
+    @app.delete("/documents/{doc_id}", status_code=204)
+    def delete_document(doc_id: str, store: DocumentStore = Depends(get_store)) -> None:
+        if not store.delete(doc_id):
+            raise HTTPException(404, "Document not found")
+
+    @app.post("/ask", response_model=AskResponse)
+    def ask(
+        body: AskRequest,
+        store: DocumentStore = Depends(get_store),
+        generator: Generator = Depends(get_generator),
+    ) -> AskResponse:
+        hits = search(body.question, store.all_chunks(), top_k=body.top_k)
+
+        # No keyword match in any document: do not call the LLM at all.
+        if not hits:
+            return AskResponse(answer=NO_ANSWER, grounded=False, sources=[])
+
+        answer = generator.answer(body.question, [h.text for h in hits])
+        grounded = answer != NO_ANSWER
+        sources = [
+            Source(doc_id=h.doc_id, doc_name=h.doc_name, chunk_id=h.chunk_id, text=h.text, score=h.score)
+            for h in hits
+        ] if grounded else []
+        return AskResponse(answer=answer, grounded=grounded, sources=sources)
+
+    return app
+
+
+app = create_app()
