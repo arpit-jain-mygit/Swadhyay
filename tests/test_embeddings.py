@@ -139,3 +139,21 @@ def test_gemini_splits_large_input_into_batches_of_100():
 
     GeminiEmbedder("k", opener=opener).embed(["t"] * 250, task="RETRIEVAL_DOCUMENT")
     assert calls == [100, 100, 50]
+
+
+def test_rate_limit_is_retried_after_waiting():
+    import urllib.error
+
+    waits = []
+    calls = {"n": 0}
+
+    def opener(request, timeout):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many", {}, io.BytesIO(b"quota"))
+        values = [{"values": [1.0] + [0.0] * (DIMENSIONS - 1)}]
+        return FakeHttpResponse(json.dumps({"embeddings": values}).encode())
+
+    vectors = GeminiEmbedder("k", opener=opener, sleep=waits.append).embed(["t"], task="RETRIEVAL_QUERY")
+    assert len(vectors) == 1
+    assert waits == [20]
